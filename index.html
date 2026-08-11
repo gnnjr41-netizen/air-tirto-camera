@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Kamera - Air Tirto Makmur</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; overflow: hidden; background: #0b1220; font-family: system-ui, -apple-system, sans-serif; }
+  #app { display: flex; flex-direction: column; height: 100%; }
+
+  header { display: flex; align-items: center; gap: .75rem; padding: .9rem 1rem; background: #111827; color: #fff; }
+  header button { background: none; border: none; color: #fff; font-size: 1rem; cursor: pointer; padding: .4rem .6rem; border-radius: .5rem; }
+  header button:active { background: rgba(255,255,255,.1); }
+  header h1 { font-size: .95rem; font-weight: 700; flex: 1; text-align: center; margin-right: 2.5rem; }
+
+  #stage { flex: 1; position: relative; background: #000; overflow: hidden; }
+  video, #resultImg { width: 100%; height: 100%; object-fit: cover; display: block; }
+  #resultImg { display: none; }
+  canvas { display: none; }
+
+  #stateMessage { position: absolute; inset: 0; display: none; flex-direction: column; align-items: center; justify-content: center; color: #cbd5e1; text-align: center; padding: 2rem; gap: 1rem; }
+  #stateMessage p { font-size: .9rem; line-height: 1.5; }
+  #stateMessage .icon { font-size: 2.5rem; }
+
+  footer { padding: 1.1rem 1rem calc(1.4rem + env(safe-area-inset-bottom)); background: #111827; display: flex; justify-content: center; align-items: center; gap: 1.2rem; }
+  .shutter-btn { width: 68px; height: 68px; border-radius: 50%; background: #fff; border: 4px solid rgba(255,255,255,.35); cursor: pointer; }
+  .shutter-btn:active { transform: scale(.94); }
+
+  .btn { border: none; border-radius: .8rem; padding: .8rem 1.3rem; font-size: .9rem; font-weight: 700; cursor: pointer; }
+  .btn-primary { background: #2563eb; color: #fff; }
+  .btn-accent { background: #059669; color: #fff; }
+  .btn-outline { background: rgba(255,255,255,.08); color: #fff; border: 1px solid rgba(255,255,255,.25); }
+  .btn:active { transform: scale(.97); }
+  .row { display: none; gap: .8rem; width: 100%; padding: 0 1rem; }
+  .row.visible { display: flex; }
+  .row .btn { flex: 1; }
+
+  #galleryFallback { display: none; }
+  #qrHint { position: absolute; left: 0; right: 0; bottom: 1.2rem; text-align: center; color: #fff; font-size: .85rem; text-shadow: 0 1px 3px rgba(0,0,0,.6); display: none; }
+  #qrFrame { position: absolute; inset: 15% 12%; border: 3px solid rgba(255,255,255,.85); border-radius: 1rem; display: none; pointer-events: none; box-shadow: 0 0 0 999px rgba(0,0,0,.25); }
+</style>
+<script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"></script>
+</head>
+<body>
+<div id="app">
+  <header>
+    <button id="btnBack" type="button">← Kembali</button>
+    <h1 id="titleLabel">Kamera</h1>
+  </header>
+
+  <div id="stage">
+    <video id="video" autoplay playsinline muted></video>
+    <img id="resultImg" alt="Hasil foto">
+    <canvas id="canvas"></canvas>
+
+    <div id="stateMessage">
+      <div class="icon">📷</div>
+      <p id="stateMessageText">Meminta izin akses kamera...</p>
+      <div class="row visible" id="fallbackRow" style="display:none">
+        <label class="btn btn-outline" for="galleryInput">🖼️ Pilih Foto dari Galeri</label>
+      </div>
+    </div>
+    <input type="file" id="galleryInput" accept="image/*" style="display:none">
+    <div id="qrFrame"></div>
+    <p id="qrHint">Arahkan kamera ke QR Code pelanggan</p>
+  </div>
+
+  <footer>
+    <div class="row visible" id="shutterRow">
+      <button id="btnShutter" class="shutter-btn" type="button" aria-label="Ambil Foto"></button>
+    </div>
+    <div class="row" id="resultRow">
+      <button id="btnRetake" class="btn btn-outline" type="button">🔄 Ulangi</button>
+      <button id="btnUse" class="btn btn-accent" type="button">✅ Gunakan Foto</button>
+    </div>
+  </footer>
+</div>
+
+<script>
+/* =========================================================================
+   camera.html — Modul kamera eksternal untuk Sistem Informasi Air Tirto
+   Makmur. Halaman ini MANDIRI (vanilla JS, tanpa framework), dihost di
+   GitHub Pages, dan HANYA bertugas mengambil foto lalu mengirim hasilnya
+   kembali ke jendela yang membukanya lewat window.postMessage().
+
+   Halaman ini TIDAK terhubung ke Google Drive/Spreadsheet secara langsung
+   — proses simpan foto tetap dilakukan oleh aplikasi utama (Apps Script)
+   memakai fungsi Helper_savePhotoToDrive() yang SUDAH ADA, persis seperti
+   sebelum integrasi ini dibuat.
+   ========================================================================= */
+
+var qs = new URLSearchParams(window.location.search);
+var paramType = qs.get('type') || 'foto';
+var paramMode = qs.get('mode') === 'qr' ? 'qr' : 'photo';
+var paramLabel = qs.get('label') || (paramMode === 'qr' ? 'Scan QR Code' : 'Ambil Foto');
+var paramReturnOrigin = qs.get('returnOrigin') || '';
+
+document.getElementById('titleLabel').textContent = paramLabel;
+if (paramMode === 'qr') {
+  document.getElementById('shutterRow').classList.remove('visible');
+  document.getElementById('qrFrame').style.display = 'block';
+  document.getElementById('qrHint').style.display = 'block';
+}
+
+var video = document.getElementById('video');
+var canvas = document.getElementById('canvas');
+var resultImg = document.getElementById('resultImg');
+var stateMessage = document.getElementById('stateMessage');
+var stateMessageText = document.getElementById('stateMessageText');
+var fallbackRow = document.getElementById('fallbackRow');
+var shutterRow = document.getElementById('shutterRow');
+var resultRow = document.getElementById('resultRow');
+var capturedDataUrl = null;
+var mediaStream = null;
+
+function showMessage(text, showFallback) {
+  stateMessageText.textContent = text;
+  stateMessage.style.display = 'flex';
+  fallbackRow.style.display = showFallback ? 'flex' : 'none';
+  video.style.display = 'none';
+}
+
+function hideMessage() {
+  stateMessage.style.display = 'none';
+  video.style.display = 'block';
+}
+
+async function startCamera() {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    showMessage('Browser ini tidak mendukung akses kamera langsung.', true);
+    return;
+  }
+  try {
+    mediaStream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: 'environment' } },
+      audio: false
+    });
+    video.srcObject = mediaStream;
+    hideMessage();
+    if (paramMode === 'qr') requestAnimationFrame(qrScanLoop);
+  } catch (err) {
+    showMessage('Kamera tidak dapat digunakan.\n\n1. Izinkan akses kamera pada browser\n2. Pastikan menggunakan HTTPS\n3. Coba buka kembali halaman ini', true);
+  }
+}
+startCamera();
+
+var qrScanning = true;
+function qrScanLoop() {
+  if (!qrScanning || paramMode !== 'qr') return;
+  if (video.readyState === video.HAVE_ENOUGH_DATA && typeof jsQR === 'function') {
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+    var ctx = canvas.getContext('2d');
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    var imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    var code = jsQR(imageData.data, imageData.width, imageData.height, { inversionAttempts: 'dontInvert' });
+    if (code && code.data) { finishQrCapture(code.data); return; }
+  }
+  requestAnimationFrame(qrScanLoop);
+}
+
+function finishQrCapture(text) {
+  qrScanning = false;
+  var payload = { source: 'tm-camera', mode: 'qr', type: paramType, qrText: text };
+  if (window.opener && !window.opener.closed) {
+    window.opener.postMessage(payload, paramReturnOrigin || '*');
+    document.body.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100%;color:#fff;text-align:center;padding:2rem;font-family:system-ui">✅ QR Code terbaca.<br>Anda bisa kembali ke aplikasi sekarang.</div>';
+    stopCameraStream();
+    setTimeout(function () { try { window.close(); } catch (e) {} }, 500);
+  } else {
+    alert('Jendela aplikasi asal tidak ditemukan. Silakan kembali secara manual dan coba lagi.');
+  }
+}
+
+document.getElementById('btnShutter').addEventListener('click', function () {
+  var w = video.videoWidth, h = video.videoHeight;
+  if (!w || !h) return;
+  canvas.width = w; canvas.height = h;
+  canvas.getContext('2d').drawImage(video, 0, 0, w, h);
+  finishCapture(canvas.toDataURL('image/jpeg', 0.85));
+});
+
+document.getElementById('galleryInput').addEventListener('change', function (e) {
+  var file = e.target.files[0];
+  if (!file) return;
+  var reader = new FileReader();
+  reader.onload = function () {
+    if (paramMode === 'qr') {
+      var img = new Image();
+      img.onload = function () {
+        canvas.width = img.width; canvas.height = img.height;
+        var ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0);
+        var imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        var code = typeof jsQR === 'function' ? jsQR(imageData.data, imageData.width, imageData.height) : null;
+        if (code && code.data) finishQrCapture(code.data);
+        else alert('QR Code tidak terdeteksi pada gambar ini. Coba foto lain.');
+      };
+      img.src = reader.result;
+    } else {
+      finishCapture(reader.result);
+    }
+  };
+  reader.readAsDataURL(file);
+});
+
+function finishCapture(dataUrl) {
+  capturedDataUrl = dataUrl;
+  resultImg.src = dataUrl;
+  resultImg.style.display = 'block';
+  video.style.display = 'none';
+  stateMessage.style.display = 'none';
+  shutterRow.classList.remove('visible');
+  resultRow.classList.add('visible');
+}
+
+document.getElementById('btnRetake').addEventListener('click', function () {
+  capturedDataUrl = null;
+  resultImg.style.display = 'none';
+  resultRow.classList.remove('visible');
+  shutterRow.classList.add('visible');
+  if (mediaStream) { video.style.display = 'block'; hideMessage(); }
+  else { startCamera(); }
+});
+
+document.getElementById('btnUse').addEventListener('click', function () {
+  if (!capturedDataUrl) return;
+  var payload = { source: 'tm-camera', type: paramType, photoBase64: capturedDataUrl };
+
+  if (window.opener && !window.opener.closed) {
+    // targetOrigin WAJIB persis cocok dengan origin jendela pembuka (dikirim via parameter
+    // returnOrigin saat halaman ini dibuka) — bukan '*', supaya foto tidak bisa dibaca pihak lain.
+    window.opener.postMessage(payload, paramReturnOrigin || '*');
+    document.body.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100%;color:#fff;text-align:center;padding:2rem;font-family:system-ui">✅ Foto terkirim.<br>Anda bisa kembali ke aplikasi sekarang.</div>';
+    stopCameraStream();
+    setTimeout(function () { try { window.close(); } catch (e) {} }, 600);
+  } else {
+    alert('Jendela aplikasi asal tidak ditemukan. Silakan kembali secara manual dan coba lagi.');
+  }
+});
+
+document.getElementById('btnBack').addEventListener('click', function () {
+  stopCameraStream();
+  try { window.close(); } catch (e) {}
+});
+
+function stopCameraStream() {
+  if (mediaStream) { mediaStream.getTracks().forEach(function (t) { t.stop(); }); mediaStream = null; }
+}
+window.addEventListener('beforeunload', stopCameraStream);
+</script>
+</body>
+</html>
